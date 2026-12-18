@@ -1,1 +1,43 @@
-<!doctype html><meta charset="utf-8"><title>여행 지도</title>지도 준비 중 · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex,nofollow" />
+    <style>#home{overflow-wrap:anywhere;max-width:36rem;margin:auto;padding:1rem;font:1rem/1.55 system-ui}#home :is(input,button,a){font:inherit;box-sizing:border-box;max-width:100%;min-height:44px;margin-block:.3rem}#home a,#home label{display:block}#home h1{font-size:1.4rem}</style>
+    <title>여행 플래너 · 공동 지도</title>
+    <script type="module" crossorigin src="/itinerary-atlas/assets/index-DpT-VQmZ.js"></script>
+  </head>
+  <body>
+    <main id="home">
+      <h1>여행 플래너 · 공동 지도</h1>
+      <p id="status" role="status">인증 설정을 확인하고 있어요.</p>
+      <button id="login" hidden>Google 로그인</button>
+      <button id="accept" hidden>초대 수락</button>
+      <button id="discard" hidden>초대 닫기</button>
+      <button id="logout" hidden>로그아웃</button>
+      <p id="message"></p>
+      <div id="trips"></div>
+      <details id="newTrip" hidden>
+        <summary>새 공동 여행 만들기</summary>
+        <form id="create" hidden>
+          <h2>새 공동 여행</h2>
+          <p>
+            여행과 추가한 장소가 Supabase에 저장됩니다. 현재 도로 지도 범위는
+            방콕과 파타야입니다.
+          </p>
+          <input
+            name="title"
+            placeholder="여행 이름"
+            required
+            maxlength="150"
+          />
+          <label>시작 <input name="first" type="date" required /></label>
+          <label>종료 <input name="last" type="date" required /></label>
+          <button>공동 여행 만들기</button>
+        </form>
+      </details>
+    </main>
+  </body>
+</html>
