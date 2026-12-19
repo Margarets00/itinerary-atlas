@@ -9455,6 +9455,7 @@ function eta(depart, seconds, next) {
 const endpoint = "https://iovqssodkxzjhtapazve.supabase.co";
 const pub = "sb_publishable_3t5B2I9BFTCrqzv-pdGbRA_c5BKXfYp";
 const views = [
+	"discussions",
 	"shopping",
 	"changes",
 	"tasks",
@@ -9665,10 +9666,19 @@ async function watch(query, start, emit, stopAfter = 0) {
 }
 async function main(query = rpc, load = download, args = process.argv.slice(2)) {
 	const [command = "context", arg] = args;
+	const feed = (since = 0) => query("discussions", {
+		req: crypto.randomUUID(),
+		cmd: {
+			action: "read",
+			since
+		}
+	});
 	const view = command === "compare" ? "transport" : command;
 	const out = (x) => console.log(JSON.stringify(x));
 	const cursor = arg == null ? void 0 : Number(arg);
 	if (arg != null && (!Number.isSafeInteger(cursor) || cursor < 0)) throw Error("cursor");
+	if (view === "discussions") return out(await feed(cursor));
+	if (view === "discussion-watch") return watch((method, args) => method === "context" ? query("context") : feed(args.since_revision), cursor ?? (await feed(0)).revision, out);
 	if (view === "watch" || view === "probe") return watch(query, cursor, out, view === "probe" ? 6e3 : 0);
 	if (!views.includes(view) || view === "changes" && cursor == null) throw Error("view");
 	const data = await query(view, view === "changes" ? { since_revision: cursor } : view === "shopping" ? {
