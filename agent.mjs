@@ -9457,6 +9457,7 @@ const pub = "sb_publishable_3t5B2I9BFTCrqzv-pdGbRA_c5BKXfYp";
 const views = [
 	"discussions",
 	"shopping",
+	"guide",
 	"changes",
 	"tasks",
 	"candidates",
@@ -9681,7 +9682,7 @@ async function main(query = rpc, load = download, args = process.argv.slice(2)) 
 	if (view === "discussion-watch") return watch((method, args) => method === "context" ? query("context") : feed(args.since_revision), cursor ?? (await feed(0)).revision, out);
 	if (view === "watch" || view === "probe") return watch(query, cursor, out, view === "probe" ? 6e3 : 0);
 	if (!views.includes(view) || view === "changes" && cursor == null) throw Error("view");
-	const data = await query(view, view === "changes" ? { since_revision: cursor } : view === "shopping" ? {
+	const data = await query(view, view === "changes" ? { since_revision: cursor } : view === "shopping" || view === "guide" ? {
 		req: crypto.randomUUID(),
 		cmd: { action: "read" }
 	} : {});
