@@ -1,4 +1,4 @@
-여행 플래너 · 에이전트 API v1.1
+여행 플래너 · 에이전트 API v1.2
 
 여행에 참여한 편집자 또는 소유자가 공동 편집 및 초대 → 내 에이전트 API에서 본인 키를 발급합니다.
 환경 변수 PLANNER_TOKEN에 비밀로 저장하세요. 키는 채팅, 코드, URL, 로그에 남기지 마세요.
@@ -10,7 +10,7 @@
 import os, json, http.client, uuid
 
 def planner(method="agent_itinerary", payload=None):
-    assert method in ("agent_itinerary", "agent_change", "agent_context", "agent_changes", "agent_tasks", "agent_candidates", "agent_transport", "agent_research")
+    assert method in ("agent_itinerary", "agent_change", "agent_context", "agent_changes", "agent_tasks", "agent_candidates", "agent_transport", "agent_research", "agent_shopping")
     conn = http.client.HTTPSConnection("https://iovqssodkxzjhtapazve.supabase.co".split("//")[1], timeout=15)
     try:
         conn.request("POST", "/rest/v1/rpc/" + method,
@@ -88,3 +88,14 @@ node agent.mjs transport
 node agent.mjs compare
 숫자 7은 예시입니다. watch는 실행 중에만 작동합니다. 번호 생략 시 현재 버전부터 시작합니다. 키별 임의 채널의 빈 알림, 재연결, 45초 주기마다 인증된 변경분을 재조회합니다. 알림은 변경 확정 근거가 아닙니다. resync_required 시 종료합니다. wake_topic은 공유하지 마세요.
 transport는 선택한 구간만 합산하고 compare는 계산 가능한 구간의 도보·차량·오토바이를 비교합니다. 공개 도로망 파일만 받아 현재 기기에서 계산합니다. 출발 시각이 있어야 ETA가 나옵니다. 실시간 교통과 실제 호출 요금은 미반영입니다. 2인 기준 차량 1대, 오토바이 2대, 1바트당 39.46원으로 계산합니다. minimum은 하한, unknownCost·unknownTime은 미확인 건수입니다. selected가 0이면 총액 미정입니다.
+
+공동 쇼핑 목록 · v1.2
+현재 구매 여부와 상품 정보는 agent_shopping 또는 node agent.mjs shopping 으로 읽으세요. agent_research.shopping은 보관용 과거 자료입니다.
+POST /rest/v1/rpc/agent_shopping 에 기존 헤더를 사용합니다. 아래 cmd를 {"req":"새 UUID","cmd":{...}}에 넣습니다.
+- {"action":"read"} → lists, products, revision. 쇼핑 전용 revision이며 일정 변경 번호와 별개입니다. since에 마지막 쇼핑 번호를 넣으면 변경이 없을 때 번호만 반환합니다.
+- {"action":"photos","ids":["상품 UUID"]} → 최대 6개 상품의 사진과 추가 사진. 비공개이므로 로그와 공개 링크에 남기지 마세요.
+- {"action":"list_add","name":"목록 이름"} / {"action":"list_edit","id":"목록 UUID","version":1,"name":"새 이름"} / {"action":"list_delete","id":"목록 UUID","version":2}. 빈 목록만 삭제할 수 있습니다.
+- {"action":"add","list_id":"목록 UUID","info":{"name":"제품명","store":"구매처"}}. 같은 상품이 있는지 먼저 확인합니다.
+- {"action":"edit","id":"상품 UUID","version":1,"info":{"price":"100","note":"추천 이유"}}. info에는 바뀐 필드만 보냅니다. name, store, brand, en, note, price(바트 문자열, 모르면 빈 문자열), url(HTTPS), reel(인스타그램 원본 URL). list_id로 목록을 옮깁니다. 사진은 info 밖의 photo, extra에 JPEG 데이터 URL(각 800000자 이하)을 보내며 삭제 시 null입니다.
+- {"action":"check","id":"상품 UUID","version":1,"bought":true} / {"action":"delete","id":"상품 UUID","version":1}
+쓰기에는 편집 키와 사용자 요청이 필요합니다. 삭제·구매 처리는 명시적 요청에만 실행합니다. 재시도 시 동일한 req와 cmd를 쓰고 shopping_conflict이면 최신 상품을 다시 조회하세요. 편집 후 다시 읽어 검증하세요.

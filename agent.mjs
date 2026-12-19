@@ -9455,6 +9455,7 @@ function eta(depart, seconds, next) {
 const endpoint = "https://iovqssodkxzjhtapazve.supabase.co";
 const pub = "sb_publishable_3t5B2I9BFTCrqzv-pdGbRA_c5BKXfYp";
 const views = [
+	"shopping",
 	"changes",
 	"tasks",
 	"candidates",
@@ -9670,7 +9671,10 @@ async function main(query = rpc, load = download, args = process.argv.slice(2)) 
 	if (arg != null && (!Number.isSafeInteger(cursor) || cursor < 0)) throw Error("cursor");
 	if (view === "watch" || view === "probe") return watch(query, cursor, out, view === "probe" ? 6e3 : 0);
 	if (!views.includes(view) || view === "changes" && cursor == null) throw Error("view");
-	const data = await query(view, view === "changes" ? { since_revision: cursor } : {});
+	const data = await query(view, view === "changes" ? { since_revision: cursor } : view === "shopping" ? {
+		req: crypto.randomUUID(),
+		cmd: { action: "read" }
+	} : {});
 	if (view === "context") delete data.wake_topic;
 	out(view === "transport" ? await estimate(data, load, command === "compare") : data);
 }
