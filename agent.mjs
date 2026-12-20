@@ -9173,8 +9173,17 @@ object({ paths: array(object({
 	points: object({ coordinates: array(pair).min(2) }),
 	snapped_waypoints: object({ coordinates: tuple([pair, pair]) })
 })).min(1) });
+function distance(a, b) {
+	const r = Math.PI / 180;
+	return 12742e3 * Math.asin(Math.min(1, Math.sqrt(Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lng - a.lng) * r / 2) ** 2)));
+}
 function inRegion(p) {
 	return p.lat >= 12.65 && p.lat <= 13.91 && p.lng >= 100.38 && p.lng <= 101.23;
+}
+function visitName(place, title) {
+	if (!title || !/^엠스피어\s*·/i.test(place) || /NARA/i.test(title)) return place;
+	const venue = title.split(" · ")[0];
+	return venue.includes("엠스피어") ? venue : venue + " (엠스피어)";
 }
 function daySegments(s, day, locations) {
 	const places = new Map(s.places.map((p) => [p.id, p]));
@@ -9246,34 +9255,179 @@ function daySegments(s, day, locations) {
 		}];
 	});
 	const stops = s.items.filter((i) => i.day_id === day && i.status !== "task").flatMap((i) => {
-		const ids = i.metadata.stops;
-		if (!i.place_id) return [{ name: i.title }];
-		return (Array.isArray(ids) && ids[0] === i.place_id ? ids : [i.place_id]).map(pin);
+		const ids = i.metadata?.stops;
+		if (!i.place_id) return [{
+			name: i.title,
+			visitId: i.id
+		}];
+		return (Array.isArray(ids) && ids[0] === i.place_id ? ids : [i.place_id]).map((id) => {
+			const p = pin(id);
+			if (id === i.place_id) p.name = visitName(p.name, i.title);
+			return {
+				...p,
+				visitId: i.id
+			};
+		});
 	});
-	return stops.slice(1).map((b, i) => {
-		const a = stops[i];
-		const modes = new Set(routes.filter((r) => r.from_place && r.to_place && r.from_place === a.id && r.to_place === b.id).map((r) => String(r.mode)));
-		const mode = modes.size === 1 ? [...modes][0] : "이동 방식 선택";
-		const profile = !a.point || !b.point ? void 0 : ["도보", "walk"].includes(mode) ? "walk" : [
-			"drive",
-			"전용차",
-			"Grab",
-			"택시"
-		].includes(mode) ? "drive" : void 0;
-		return {
-			a,
-			b,
-			mode,
-			time: "",
-			profile,
-			reason: profile ? void 0 : "순서 변경 · 이동 방식 확인 필요"
+	return stops.slice(1).map((b, i) => ({
+		a: stops[i],
+		b,
+		mode: "이동 방식 선택",
+		time: "",
+		reason: !stops[i].point || !b.point ? "위치 또는 픽업 지점 확인 필요" : void 0
+	}));
+}
+// src/eta.ts
+function minutes(s) {
+	if (!s || !/^([01]\d|2[0-3]):[0-5]\d/.test(s)) return null;
+	return Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+}
+function eta(depart, seconds, next) {
+	const start = minutes(depart), target = minutes(next);
+	if (start === null || !seconds || seconds < 0 || !Number.isFinite(seconds)) return null;
+	const end = start + Math.ceil(seconds / 60);
+	const clock = (/* @__PURE__ */ new Date(end * 6e4)).toISOString().slice(11, 16);
+	const due = target === null ? null : target < start && start - target > 720 ? target + 1440 : target;
+	return {
+		clock: (end >= 1440 ? "다음 날 " : "") + clock,
+		slack: due === null ? null : due - end
+	};
+}
+// src/departure.ts
+function suggest(due, duration) {
+	const end = minutes(due);
+	if (end == null || !duration || duration <= 0 || !Number.isFinite(duration)) return null;
+	const start = end - Math.ceil(duration);
+	return (start < 0 ? "전날 " : "") + (/* @__PURE__ */ new Date(start * 6e4)).toISOString().slice(11, 16);
+}
+function departure(s, n, legs) {
+	const day = s.days[n], prev = s.days[n - 1];
+	const rows = s.items.filter((i) => i.day_id === day.id && i.status !== "task");
+	const first = rows[0];
+	const choice = s.trip.board?.["origin:" + day.id]?.origin;
+	const lodging = prev?.lodging?.trim();
+	if (!first || first.kind === "plane" || /항공|공항 출발|기내|출국|KE\d{3}/i.test(first.title) || !choice && (!lodging || /기내|항공|야간버스/.test(lodging) || Date.parse(day.local_date) - Date.parse(prev.local_date) !== 864e5)) return;
+	const matches = s.places.filter((p) => choice ? p.id === choice : p.name.trim() === lodging);
+	const place = matches.length === 1 ? matches[0] : void 0;
+	const pin = (p) => ({
+		id: p.id,
+		name: p.name,
+		point: p.lat == null || p.lng == null ? void 0 : {
+			lat: p.lat,
+			lng: p.lng
+		}
+	});
+	const home = place ? pin(place) : { name: lodging || "출발지 미정" };
+	const source = choice ? "직접 지정" : "전날 숙소";
+	const base = {
+		home,
+		source
+	};
+	if (!home.point || !home.id) return {
+		...base,
+		reason: "출발 위치 미확인"
+	};
+	if (!inRegion(home.point)) return {
+		...base,
+		reason: "지도 범위 밖"
+	};
+	let start = legs[0];
+	const already = start?.a.id === home.id;
+	const atHotel = first.place_id === home.id;
+	const breakfast = !first.place_id && first.kind === "breakfast" && !first.start_local && !choice;
+	const visit = atHotel || breakfast ? rows.find((i, index) => index > 0 && i.place_id !== home.id && !(i.kind === "breakfast" && !i.place_id && !i.start_local)) : first;
+	if (!visit) return {
+		...base,
+		reason: "숙소 내 일정"
+	};
+	if (/픽업|pick.?up|셔틀|투어 밴/i.test(visit.title + " " + (start?.mode || "")) || visit.kind === "boat" || visit.kind === "plane") return {
+		...base,
+		reason: "픽업·탑승 지점 확인"
+	};
+	const destination = s.places.find((p) => p.id === visit.place_id);
+	if (!destination) return {
+		...base,
+		reason: "첫 방문 위치 미확인"
+	};
+	const target = pin(destination);
+	if (already && start.b.id === target.id && !target.point && visit.status === "idea" && /백만년 바위공원/.test(target.name) && /백만년 바위공원/.test(visit.title)) {
+		target.point = {
+			lat: 12.958398,
+			lng: 100.940624
 		};
-	});
+		target.source = "참고 위치";
+		start = legs[0] = {
+			...start,
+			b: target,
+			mode: "차량 가정 · 참고 위치",
+			profile: "drive",
+			reason: void 0
+		};
+	}
+	if (!target.point) return {
+		...base,
+		reason: "첫 방문 좌표 미확인"
+	};
+	if (!inRegion(target.point)) return {
+		...base,
+		reason: "지도 범위 밖"
+	};
+	if (distance(home.point, target.point) < 1) return {
+		...base,
+		reason: "같은 장소"
+	};
+	const meta = {
+		due: visit.timezone && visit.timezone !== day.timezone ? null : visit.start_local,
+		visit: visit.id,
+		source
+	};
+	if (already) {
+		if (start.b.id !== target.id || !start.profile) return {
+			...base,
+			reason: start.reason || "기존 이동 구간 확인"
+		};
+		legs[0] = {
+			...start,
+			departure: meta
+		};
+	} else {
+		if (breakfast) return {
+			...base,
+			reason: "조식 위치 확인 필요"
+		};
+		if (atHotel) return {
+			...base,
+			reason: "숙소 출발 구간 확인"
+		};
+		const leg = {
+			a: home,
+			b: target,
+			profile: "drive",
+			mode: "차량 가정",
+			time: "",
+			departure: {
+				...meta,
+				added: true
+			}
+		};
+		const back = legs[0];
+		if (back && !back.profile && back.a.id === target.id && back.b.id === home.id && back.mode === "이동 방식 선택" && rows[1]?.place_id === home.id && !/픽업|보트|페리/.test(rows[1].title)) legs[0] = {
+			...back,
+			profile: "drive",
+			reason: void 0,
+			mode: "차량 가정"
+		};
+		legs.unshift(leg);
+	}
+	return {
+		...base,
+		reason: void 0
+	};
 }
 // src/shared-map.ts
 function sharedPlan(s) {
 	const pins = new Map(s.places.map((p) => [p.id, p]));
-	const days = s.days.map((day) => {
+	const days = s.days.map((day, n) => {
 		const rows = s.items.filter((i) => i.day_id === day.id && i.status !== "task");
 		const legs = daySegments(s, day.id, {}).map((l) => {
 			if (l.profile || l.mode !== "이동 방식 선택" || !l.a.point || !l.b.point) return l;
@@ -9285,8 +9439,20 @@ function sharedPlan(s) {
 				...l,
 				reason: "같은 장소"
 			};
-			if (s.routes.filter((r) => r.from_place === l.a.id && r.to_place === l.b.id).length) return l;
-			if (s.routes.filter((r) => [r.from_place, r.to_place].some((id) => id === l.a.id || id === l.b.id)).some((r) => /항공|페리|보트|픽업|투어 밴|MRT|transit/.test(String(r.mode)))) return l;
+			const island = (p) => p.lat > 12.88 && p.lat < 12.96 && p.lng > 100.74 && p.lng < 100.82;
+			if (island(l.a.point) !== island(l.b.point)) return {
+				...l,
+				reason: "해상 구간 · 페리 이동"
+			};
+			const endpoints = rows.filter((r) => r.id === l.a.visitId || r.id === l.b.visitId);
+			if (endpoints.length === 2 && endpoints.every((r) => r.kind === "plane")) return {
+				...l,
+				reason: "항공 이동"
+			};
+			if (s.routes.some((r) => r.day_id === day.id && /보트|페리/.test(String(r.mode)) && r.from_place === l.a.id && r.to_place === l.b.id)) return {
+				...l,
+				reason: "선박 구간 확인 필요"
+			};
 			return {
 				...l,
 				profile: "drive",
@@ -9308,10 +9474,12 @@ function sharedPlan(s) {
 				}
 			});
 		}
+		const origin = departure(s, n, legs);
 		return {
 			date: day.local_date,
 			legs,
-			single
+			single,
+			origin
 		};
 	});
 	return {
@@ -9369,8 +9537,8 @@ function savedLegs(s, day, legs) {
 	const seen = /* @__PURE__ */ new Map();
 	return legs.map((l) => {
 		const pair = l.a.id + ":" + l.b.id;
-		const i = seen.get(pair) ?? 0;
-		seen.set(pair, i + 1);
+		const i = l.departure?.added ? 999999 : seen.get(pair) ?? 0;
+		if (!l.departure?.added) seen.set(pair, i + 1);
 		const code = [
 			"route",
 			s.days[day].id,
@@ -9433,22 +9601,6 @@ function sumTransport(rows) {
 		selected,
 		pending,
 		outside
-	};
-}
-// src/eta.ts
-function minutes(s) {
-	if (!s || !/^([01]\d|2[0-3]):[0-5]\d/.test(s)) return null;
-	return Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
-}
-function eta(depart, seconds, next) {
-	const start = minutes(depart), target = minutes(next);
-	if (start === null || !seconds || seconds < 0 || !Number.isFinite(seconds)) return null;
-	const end = start + Math.ceil(seconds / 60);
-	const clock = (/* @__PURE__ */ new Date(end * 6e4)).toISOString().slice(11, 16);
-	const due = target === null ? null : target < start && start - target > 720 ? target + 1440 : target;
-	return {
-		clock: (end >= 1440 ? "다음 날 " : "") + clock,
-		slack: due === null ? null : due - end
 	};
 }
 // scripts/agent-client.mjs
@@ -9552,6 +9704,7 @@ async function estimate(data, load = download, compare = false) {
 				}, route) : null;
 				options.push({
 					mode: option,
+					recommended_depart: suggest(l.departure?.due, est?.minutes),
 					minutes: est?.minutes ?? null,
 					meters: route?.meters ?? null,
 					snap: route?.snap ?? null,
@@ -9561,6 +9714,9 @@ async function estimate(data, load = download, compare = false) {
 			}
 			const part = portion(l, result);
 			legs.push({
+				reference_only: l.b.source === "참고 위치",
+				origin: l.departure,
+				recommended_depart: suggest(l.departure?.due, part.minutes),
 				key: l.code,
 				options: compare ? options : void 0,
 				from: l.a.name,
@@ -9577,6 +9733,7 @@ async function estimate(data, load = download, compare = false) {
 		}
 		days.push({
 			date: d.date,
+			origin: d.origin,
 			legs,
 			total: totals(legs)
 		});
@@ -9686,6 +9843,20 @@ async function main(query = rpc, load = download, args = process.argv.slice(2)) 
 		req: crypto.randomUUID(),
 		cmd: { action: "read" }
 	} : {});
+	if (view === "transport" && data.days.some((d) => !("lodging" in d))) {
+		const [context, details] = await Promise.all([query("context"), query("itinerary")]);
+		if (context.revision !== data.revision || details.trip.revision !== data.revision) throw Error("resync");
+		for (const d of data.days) {
+			const found = details.days.find((x) => x.id === d.id);
+			d.lodging = context.days.find((x) => x.day_id === d.id)?.lodging;
+			d.timezone = found?.timezone;
+		}
+		const items = new Map(details.items.map((i) => [i.id, i]));
+		for (const i of data.items) {
+			i.kind = items.get(i.id)?.kind;
+			i.timezone = items.get(i.id)?.timezone;
+		}
+	}
 	if (view === "context") delete data.wake_topic;
 	out(view === "transport" ? await estimate(data, load, command === "compare") : data);
 }
